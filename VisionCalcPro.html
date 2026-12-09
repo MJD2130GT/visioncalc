@@ -79,6 +79,13 @@
   #viewport canvas{display:block}
   .vp-controls{position:absolute;top:12px;left:12px;display:flex;gap:6px}
   .vp-hint{position:absolute;bottom:10px;left:12px;color:var(--muted);font-size:12px}
+  /* 3D 정보 박스: 시점과 무관하게 항상 보이는 전체 사양 */
+  .vp-info{position:absolute;top:12px;right:12px;z-index:2;pointer-events:none;background:rgba(255,255,255,.93);
+    border:1px solid #c2cad4;border-radius:8px;padding:7px 10px;font:12px "Segoe UI","Malgun Gothic",sans-serif;color:#13202e;
+    display:grid;grid-template-columns:auto auto;gap:2px 12px;max-width:300px}
+  .vp-info:empty{display:none}
+  .vp-info .k{color:var(--muted)}
+  .vp-info .v{font-weight:600;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .sidepanel{background:var(--panel);border-left:1px solid var(--line);overflow-y:auto;padding:16px}
   .group{margin-bottom:18px}
   .group h3{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.5px;color:var(--accent2);
@@ -250,7 +257,9 @@ window.__GATE_HASH = "51816188a3b464fa4d6f56fb2b3dd180e99cfc7ddde6c45f891397faa8
         <button class="btn" onclick="setCamView('front')" title="정면 시점 (현재 줌 유지)">Front</button>
         <button class="btn" onclick="setCamView('top')" title="상면 시점 (현재 줌 유지)">Top</button>
         <button class="btn" onclick="setCamView('reset')" title="초기 시점·줌으로 복귀">Reset</button>
+        <button class="btn" onclick="openSaveImage()" title="현재 3D 화면을 라벨·사양과 함께 PNG로 저장">이미지 저장</button>
       </div>
+      <div class="vp-info" id="vpInfo"></div>
       <div class="vp-hint">마우스 좌클릭: 회전 · 휠: 줌 · 우클릭: 이동</div>
     </div>
     <div class="sidepanel" id="sidepanel-main">
@@ -910,7 +919,7 @@ function syncTarget(id,val){
 window.recalc=recalc;
 
 /* ============ THREE.js viewer ============ */
-let renderer,scene,camera3,controls,group,labelLayer;
+let renderer,scene,camera3,controls,group,labelLayer,leaderSvg;
 // 초기 시점 (Reset 시 복귀) — 카메라·렌즈 전체 높이(sceneH)가 화면에 들어오도록 산출
 let sceneH=180;
 const HOME_DIR=new THREE.Vector3(200,100,280).normalize();
@@ -940,6 +949,10 @@ function init3D(){
   labelLayer=document.createElement('div');
   labelLayer.style.cssText='position:absolute;inset:0;pointer-events:none;overflow:hidden';
   vp.appendChild(labelLayer);
+  // 라벨 지시선 (라벨보다 아래에 그려지도록 먼저 추가)
+  leaderSvg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  leaderSvg.style.cssText='position:absolute;inset:0;width:100%;height:100%;overflow:visible';
+  labelLayer.appendChild(leaderSvg);
   window.addEventListener('resize',onResize);
   animate();
 }
@@ -950,12 +963,12 @@ function onResize(){
   renderer.setSize(vp.clientWidth,vp.clientHeight);
 }
 let labels=[];
-function makeLabel(text){
+function makeLabel(text,pri=5){
   const d=document.createElement('div');
   d.style.cssText='position:absolute;color:#13202e;background:rgba(255,255,255,.9);border:1px solid #c2cad4;'+
     'padding:2px 7px;border-radius:6px;font:12px Segoe UI,sans-serif;transform:translate(-50%,-50%);white-space:nowrap';
   d.textContent=text; labelLayer.appendChild(d);
-  return {el:d,pos:new THREE.Vector3()};
+  return {el:d,pos:new THREE.Vector3(),pri,text};
 }
 function clearScene(){
   while(group.children.length) group.remove(group.children[0]);
@@ -1154,7 +1167,7 @@ function update3D(r){
         new THREE.Vector3(-hx,y,hz),new THREE.Vector3(-hx,y,-hz)]);
       group.add(new THREE.Line(rg,new THREE.LineBasicMaterial({color:col,transparent:true,opacity:.6})));
     }
-    labels.push(Object.assign(makeLabel(`${o.name||'물체'} ${fmt(W)}×${fmt(D)}×${fmt(H)}`),
+    labels.push(Object.assign(makeLabel(`${o.name||'물체'} ${fmt(W)}×${fmt(D)}×${fmt(H)}`,1),
       {pos:new THREE.Vector3((+o.x||0)*s, bh+5, -(+o.y||0)*s)}));
   });
 
@@ -1167,11 +1180,24 @@ function update3D(r){
       m.userData.t0=m.transparent; m.userData.o0=m.opacity; m.userData.d0=m.depthWrite; hwMats.push(m); } });
   applyXray(xrayOn);
 
-  /* ── 라벨 ─────────────────────────────────────────────────── */
-  labels.push(Object.assign(makeLabel(`WD ${fmt(r.wd)} mm`),{pos:new THREE.Vector3(22,L/2,0)}));
-  labels.push(Object.assign(makeLabel(`FOV ${fmt(r.fovW)} × ${fmt(r.fovH)} mm`),{pos:new THREE.Vector3(0,2,fh/2+8)}));
-  if(!isNaN(r.pixRes)) labels.push(Object.assign(makeLabel(`${fmt(r.pixRes)} μm/px`),{pos:new THREE.Vector3(-fw/2-4,1,0)}));
+  /* ── 전체 사양(WD·FOV·분해능 등)은 3D 라벨 대신 정보 박스에 고정 표시 ── */
+  updateInfoBox(r);
 }
+let infoRows=[];
+function updateInfoBox(r){
+  const tag=id=>{ const e=document.getElementById(id); return e&&e.classList.contains('db')? e.textContent.replace(/^\S+\s/,'').trim() : ''; };
+  const camT=tag('camModel'), lensT=tag('lensModel');
+  const na=+v('in_na');
+  const cam=camT || `${fmt0(r.w)}×${fmt0(r.h)} · ${r.px||'—'}μm`;
+  const lens=(lensT&&lensT!=='텔레센트릭 렌즈')? lensT
+    : r.isTc? `텔레센트릭 ×${r.mag||'—'}${na>0?' · NA '+na:''}` : `f${r.f||'—'}mm · ×${r.mag||'—'}`;
+  infoRows=[['카메라',cam],['렌즈',lens],
+    ['FOV',`${fmt(r.fovW)} × ${fmt(r.fovH)} mm`],['WD',`${fmt(r.wd)} mm`],
+    ['분해능',`${fmt(r.pixRes)} μm/px`],['정밀도',`${fmt(r.acc)} μm`]];
+  if(r.isTc&&r.dof>0) infoRows.push(['피사계심도',`${fmt(r.dof)} μm`]);
+  document.getElementById('vpInfo').innerHTML=infoRows.map(([k,val])=>`<div class="k">${k}</div><div class="v" title="${escA(val)}">${esc(val)}</div>`).join('');
+}
+const fmt0=n=>(n==null||isNaN(n)||n==='')?'—':Math.round(n);
 /* 상면 시점: 카메라·렌즈가 FOV를 가리지 않도록 반투명 */
 let hwMats=[], xrayOn=false;
 function applyXray(on){
@@ -1289,7 +1315,7 @@ function buildLights(lg,r,s){
         lbl=`바 ${barDirs(Lt.n).length}개 L${fmt(len)} · ${th*180/Math.PI|0}°`; lp=V(d,h+BAR_T,0); break;
       }
     }
-    if(lbl&&lp) labels.push(Object.assign(makeLabel(lbl),{pos:lp.multiplyScalar(s)}));
+    if(lbl&&lp) labels.push(Object.assign(makeLabel(lbl,2),{pos:lp.multiplyScalar(s)}));
   });
 }
 function animate(){
@@ -1301,15 +1327,117 @@ function animate(){
     if(top!==xrayOn){ xrayOn=top; applyXray(top); }
   }
   renderer&&renderer.render(scene,camera3);
-  // project labels
   const vp=document.getElementById('viewport'); if(!vp.clientWidth)return;
-  labels.forEach(l=>{
-    const p=l.pos.clone().project(camera3);
-    const x=(p.x*.5+.5)*vp.clientWidth, y=(-p.y*.5+.5)*vp.clientHeight;
-    l.el.style.left=x+'px'; l.el.style.top=y+'px';
-    l.el.style.display=(p.z>1)?'none':'block';
-  });
+  layoutLabels(vp);
 }
+/* 라벨 배치: 우선순위(물체 → 조명) 순으로 놓으며 겹치면 위아래·좌우로 비켜 놓고 지시선 연결.
+   이전 프레임 위치를 우선 시도해 회전 중 라벨이 튀지 않게 함. 뷰 버튼·정보 박스 영역도 피함 */
+let leaderPrev='';
+function layoutLabels(vp){
+  const W=vp.clientWidth, H=vp.clientHeight, vr=vp.getBoundingClientRect(), PAD=4;
+  const ov=(a,b)=>a.x0<b.x1&&a.x1>b.x0&&a.y0<b.y1&&a.y1>b.y0;
+  const placed=[...vp.querySelectorAll('.vp-controls,.vp-info')].map(e=>{ const b=e.getBoundingClientRect();
+    return {x0:b.left-vr.left-PAD,y0:b.top-vr.top-PAD,x1:b.right-vr.left+PAD,y1:b.bottom-vr.top+PAD}; }).filter(o=>o.x1-o.x0>2*PAD);
+  const items=labels.map(l=>({l,p:l.pos.clone().project(camera3)}))
+    .sort((a,b)=>(a.l.pri-b.l.pri)||(a.p.z-b.p.z));
+  let svg='';
+  for(const {l,p} of items){
+    if(!(p.z<1 && Math.abs(p.x)<1.4 && Math.abs(p.y)<1.4)){ l.el.style.display='none'; l.shown=false; continue; }
+    l.el.style.display='block';
+    if(!l.w){ l.w=l.el.offsetWidth; l.h=l.el.offsetHeight; }
+    const w=l.w, h=l.h, ax=(p.x*.5+.5)*W, ay=(-p.y*.5+.5)*H, step=h+4, side=w/2+14;
+    const cand=[[0,0]]; if(l.off) cand.push(l.off);
+    for(let i=1;i<=7;i++) cand.push([0,-i*step],[0,i*step]);
+    for(let i=0;i<=3;i++) cand.push([side,-i*step],[-side,-i*step],[side,i*step],[-side,i*step]);
+    const at=([dx,dy])=>{ const cx=Math.min(Math.max(ax+dx,w/2+4),W-w/2-4), cy=Math.min(Math.max(ay+dy,h/2+4),H-h/2-4);
+      return {cx,cy,off:[dx,dy],r:{x0:cx-w/2-2,y0:cy-h/2-2,x1:cx+w/2+2,y1:cy+h/2+2}}; };
+    let best=null;
+    for(const c of cand){ const t=at(c); if(!placed.some(o=>ov(o,t.r))){ best=t; break; } }
+    if(!best) best=at([0,0]);   // 둘 곳이 없으면 제자리 (겹침 허용)
+    placed.push(best.r); l.off=best.off;
+    Object.assign(l,{x:best.cx,y:best.cy,ax,ay,shown:true,lead:null});
+    l.el.style.left=best.cx+'px'; l.el.style.top=best.cy+'px';
+    // 고정점이 라벨 밖이면 지시선 (라벨 테두리의 가장 가까운 점까지)
+    const x0=best.cx-w/2, x1=best.cx+w/2, y0=best.cy-h/2, y1=best.cy+h/2;
+    if(ax<x0||ax>x1||ay<y0||ay>y1){
+      const ex=Math.min(Math.max(ax,x0),x1), ey=Math.min(Math.max(ay,y0),y1);
+      l.lead=[ax,ay,ex,ey];
+      svg+=`<line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="#64748b" stroke-width="1"/>`
+        +`<circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="2.5" fill="#64748b"/>`;
+    }
+  }
+  if(svg!==leaderPrev){ leaderSvg.innerHTML=svg; leaderPrev=svg; }
+}
+
+/* ============ 3D 이미지 저장 (화면 + 라벨 + 정보 박스 + 사양 요약) ============ */
+window.openSaveImage=()=>{
+  openModal('3D 이미지 저장',`<div class="modal-grid">
+    ${mSelect('배경','img_bg',['흰색','현재 화면과 같게'],'흰색')}
+    ${mSelect('해상도','img_scale',['2배 (선명)','화면 크기'],'2배 (선명)')}
+    <div class="full"><label style="display:flex;gap:8px;align-items:center;font-size:13px;color:var(--text)">
+      <input type="checkbox" id="img_sum" checked style="width:auto"> 프로젝트명·날짜·조명 목록 포함</label></div></div>
+    <div class="ohint" style="margin:12px 0 0">현재 시점 그대로 저장합니다. 정보 박스(카메라·렌즈·FOV·WD·분해능)는 항상 포함됩니다.</div>
+    <div class="modal-actions"><button class="btn" onclick="closeModal()">취소</button><button class="btn primary" onclick="saveImage()">저장</button></div>`);
+};
+window.saveImage=()=>{
+  const white=mv('img_bg')==='흰색', k=mv('img_scale').startsWith('2')?2:1, withSum=document.getElementById('img_sum').checked;
+  closeModal();
+  const vp=document.getElementById('viewport'), W=vp.clientWidth, H=vp.clientHeight;
+  const FONT='"Segoe UI","Malgun Gothic",sans-serif';
+  // 사양 요약 문구
+  const sum=[];
+  if(withSum){
+    sum.push(`${document.getElementById('projName').value||'무제 프로젝트'} · ${new Date().toLocaleString('ko-KR')}`);
+    const ST={ok:'정상',warn:'권장 미달',ng:'문제',na:'—'};
+    lights.forEach(L=>{ const e=lastR3?evalLight(L,lastR3):{state:'na'};
+      sum.push(`조명 · ${LT[L.type]?.label||L.type} ${lightSize(L)} · ${WAVES[L.wl]?.[0]||''} · ${L.type==='back'?'하부 간격 '+(+L.gap||0):'높이 '+L.h}mm · ${ST[e.state]}`); });
+    if(objects.length) sum.push(`검사 대상체 ${objects.length}개 · ${document.getElementById('objSummary').textContent||'—'}`);
+  }
+  const FH=withSum? 14+sum.length*19 : 0;
+  // 지정 배율로 다시 렌더 후 같은 작업 안에서 복사 (preserveDrawingBuffer 없이 가능)
+  const pr0=renderer.getPixelRatio(), bg0=scene.background;
+  renderer.setPixelRatio(k); renderer.setSize(W,H);
+  if(white) scene.background=new THREE.Color(0xffffff);
+  layoutLabels(vp);
+  renderer.render(scene,camera3);
+  const c=document.createElement('canvas'); c.width=W*k; c.height=(H+FH)*k;
+  const g=c.getContext('2d'); g.scale(k,k);
+  g.fillStyle=white?'#ffffff':'#dfe5ec'; g.fillRect(0,0,W,H+FH);
+  g.drawImage(renderer.domElement,0,0,W,H);
+  scene.background=bg0; renderer.setPixelRatio(pr0); renderer.setSize(W,H);
+  const rrect=(x,y,w,h,r)=>{ g.beginPath(); g.moveTo(x+r,y); g.arcTo(x+w,y,x+w,y+h,r); g.arcTo(x+w,y+h,x,y+h,r); g.arcTo(x,y+h,x,y,r); g.arcTo(x,y,x+w,y,r); g.closePath(); };
+  // 지시선 → 라벨
+  g.strokeStyle='#64748b'; g.fillStyle='#64748b'; g.lineWidth=1;
+  labels.forEach(l=>{ if(!l.shown||!l.lead) return; const [ax,ay,ex,ey]=l.lead;
+    g.beginPath(); g.moveTo(ax,ay); g.lineTo(ex,ey); g.stroke(); g.beginPath(); g.arc(ax,ay,2.5,0,Math.PI*2); g.fill(); });
+  g.font=`12px ${FONT}`; g.textBaseline='middle'; g.textAlign='center';
+  labels.forEach(l=>{ if(!l.shown) return;
+    rrect(l.x-l.w/2,l.y-l.h/2,l.w,l.h,6); g.fillStyle='rgba(255,255,255,.95)'; g.fill(); g.strokeStyle='#c2cad4'; g.stroke();
+    g.fillStyle='#13202e'; g.fillText(l.text,l.x,l.y+.5); });
+  // 정보 박스 (우상단)
+  if(infoRows.length){
+    g.textAlign='left';
+    g.font=`12px ${FONT}`; const kw=Math.max(...infoRows.map(r=>g.measureText(r[0]).width));
+    g.font=`600 12px ${FONT}`; const vw=Math.min(Math.max(...infoRows.map(r=>g.measureText(r[1]).width)),320);
+    const bw=kw+vw+34, bh=infoRows.length*18+12, bx=W-12-bw, by=12;
+    rrect(bx,by,bw,bh,8); g.fillStyle='rgba(255,255,255,.95)'; g.fill(); g.strokeStyle='#c2cad4'; g.stroke();
+    infoRows.forEach(([kk,vv],i)=>{ const y=by+15+i*18;
+      g.font=`12px ${FONT}`; g.fillStyle='#5e6b7a'; g.textAlign='left'; g.fillText(kk,bx+10,y);
+      g.font=`600 12px ${FONT}`; g.fillStyle='#13202e'; g.textAlign='right'; g.fillText(vv,bx+bw-10,y,vw); });
+  }
+  // 사양 요약 (하단 띠)
+  if(withSum){
+    g.fillStyle='#ffffff'; g.fillRect(0,H,W,FH); g.strokeStyle='#d6dde6'; g.beginPath(); g.moveTo(0,H+.5); g.lineTo(W,H+.5); g.stroke();
+    g.textAlign='left'; g.fillStyle='#13202e';
+    sum.forEach((t,i)=>{ g.font=(i===0?'600 13px ':'12px ')+FONT; g.fillText(t,12,H+16+i*19,W-24); });
+  }
+  c.toBlob(b=>{
+    const a=document.createElement('a'); a.href=URL.createObjectURL(b);
+    a.download=(document.getElementById('projName').value||'visioncalc').replace(/\s+/g,'_')+'_3D.png'; a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+  },'image/png');
+  toast('이미지 저장됨');
+};
 // 3D/Front/Top: 현재 줌·이동은 유지하고 시점 방향만 변경 · Reset: 초기 시점으로 복귀
 const VIEW_DIR={persp:[1,1,1], front:[0,.25,1], top:[0,1,.0003]};
 window.setCamView=(mode)=>{
@@ -1505,7 +1633,10 @@ const VERSION_HISTORY=[
     '조명 배치 검토 — 렌즈 시야 가림, 렌즈·물체 간섭, FOV 커버 판정',
     '입사각 산출 및 평평한 경면 기준 명시야/암시야 표시',
     '프로젝트 저장/불러오기·CSV 내보내기에 조명 반영',
-    ['플랫 돔 조명 추가 (투과형 평판 확산광)','12.09']]},
+    ['플랫 돔 조명 추가 (투과형 평판 확산광)','12.09'],
+    ['3D 정보 박스 — 카메라·렌즈·FOV·WD·분해능을 화면 모서리에 고정 표시','12.09'],
+    ['3D 라벨 겹침 자동 회피 및 지시선 표시','12.09'],
+    ['3D 이미지 저장 — PNG, 흰색 배경·2배 해상도·사양 요약 옵션','12.09']]},
   {ver:'v1.4', date:'2026.10.26', items:[
     '검사 대상체 패널 추가 — 가로·세로·높이·위치·회전 입력, 3D 표시 및 FOV 포함 여부 검토',
     '일반 렌즈는 물체 윗면 높이의 축소 FOV 기준 판정, 텔레센트릭은 피사계심도 초과 경고',
