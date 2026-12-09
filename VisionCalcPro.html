@@ -598,6 +598,7 @@ const LT={
   ring:   {label:'링 (직사)', fields:[['od','외경','mm'],['idia','내경','mm'],['t','두께','mm'],['h','높이','mm']]},
   lowring:{label:'저각 링',   fields:[['od','외경','mm'],['idia','내경','mm'],['t','두께','mm'],['h','높이','mm']]},
   dome:   {label:'돔',        fields:[['od','지름','mm'],['hole','상단 구멍','mm'],['h','높이','mm']]},
+  flatdome:{label:'플랫 돔',  fields:[['a','발광면','mm'],['t','두께','mm'],['h','높이','mm']]},
   coax:   {label:'동축',      fields:[['a','발광창','mm'],['t','두께','mm'],['h','높이','mm']]},
   back:   {label:'백라이트',  fields:[['w','가로','mm'],['l','세로','mm'],['gap','하부 간격','mm']]},
   bar:    {label:'바',        fields:[['len','길이','mm'],['bw','폭','mm'],['d','중심 거리','mm'],['h','중심 높이','mm'],['n','개수','ea']]}
@@ -631,6 +632,7 @@ function lightDefaults(type,r){
   switch(type){
     case 'ring':    { const t=15, h=Math.max(clr,Math.round(Math.min(wd*0.4,wd-t-10))); const id=up5(diagAt(h)+10); return {od:id+30,idia:id,t,h}; }
     case 'lowring': { const t=10, h=5; const id=up5(Math.max(Math.hypot(fw,fh)*1.2,diagAt(h)+10)); return {od:id+20,idia:id,t,h}; }
+    case 'flatdome':{ const h=Math.max(clr,10); return {a:up5(Math.max(fw,fh)+2*h),t:20,h}; }
     case 'dome':    { const od=up5(Math.max(Math.hypot(fw,fh)*2,60)); return {od,hole:up5(Math.max(lensRadius(r)*2+6,diagAt(od/2)+6)),h:0}; }
     case 'coax':    { const h=clr, c=coneHalf(r,h); const a=up5(Math.max(c.hx,c.hz)*2*1.1+5); return {a,t:up5(a*0.8+10),h}; }
     case 'back':    { const c=coneHalf(r,0); return {w:up5(c.hx*2*1.2),l:up5(c.hz*2*1.2),gap:0}; }
@@ -643,6 +645,7 @@ function lightSize(L){
   switch(L.type){
     case 'ring': case 'lowring': return `Ø${L.od}/Ø${L.idia} t${L.t}`;
     case 'dome': return `Ø${L.od} 구멍 Ø${L.hole}`;
+    case 'flatdome': return `□${L.a} t${L.t}`;
     case 'coax': return `□${L.a} t${L.t}`;
     case 'back': return `${L.w}×${L.l}`;
     case 'bar':  return `${L.n}개 L${L.len} W${L.bw} 거리${L.d}`;
@@ -714,6 +717,23 @@ function evalLight(L,r){
       objs.forEach(({o,H,P})=>{ if(H>h && polyMinR(P)<ro && polyMaxR(P)>ri) hit(o,H,h); });
       const ii=L.type==='ring'? incidenceInfo((ri+ro)/2,h,r) : incidenceInfo(ri,h+t/2,r);
       info=ii.text; break;
+    }
+    case 'flatdome': {
+      // 투과형 평판 확산 조명: 카메라가 발광면을 투과해 촬상 (중앙 구멍 없음)
+      const a=+L.a||0, t=+L.t||0, h=+L.h||0;
+      if(!(a>0&&t>0)) return {state:'ng',items:[['ng','발광면·두께를 입력하세요']],info:''};
+      if(h<0) ng('높이는 0 이상이어야 합니다');
+      h+t>wd? ng(`설치 공간 부족 · 조명 상단 ${fmt(h+t)}mm > WD ${fmt(wd)}mm`) : ok(`설치 공간 확보 · 렌즈까지 ${fmt(wd-h-t)}mm`);
+      const c=coneHalf(r,Math.max(h,0));
+      a>=Math.max(c.hx,c.hz)*2? ok(`시야 통과 · 발광면 □${fmt(a)} ≥ 시야 ${d2(c.hx)}×${d2(c.hz)}`)
+        : ng(`시야 가림 · 발광면 □${fmt(a)} < 시야 ${d2(c.hx)}×${d2(c.hz)} — 테두리가 화면에 보임`);
+      const fmax=Math.max(r.fovW,r.fovH), rec=fmax+2*Math.max(h,0);
+      a<fmax? ng(`FOV 미달 · 발광면 □${fmt(a)} < FOV ${fmt(fmax)}mm`)
+        : a<rec? wn(`균일 영역 부족 우려 · 권장 발광면 ≥ FOV + 2 × 높이 (□${up5(rec)})`)
+        : ok(`발광면 크기 적정 · □${fmt(a)} ≥ FOV + 2 × 높이`);
+      const sq=rectPoly(-a/2-5,a/2+5,-a/2-5,a/2+5);
+      objs.forEach(({o,H,P})=>{ if(H>h && polyOverlap(P,sq)) hit(o,H,h); });
+      info='평면 확산광(투과형) · 돔과 유사한 무영 조명을 얇게 구현, 중앙 암점 없음. 물체 가까이 설치, 투과로 인한 광량 손실 있음'; break;
     }
     case 'dome': {
       const od=+L.od||0, hole=+L.hole||0, h=+L.h||0, R=od/2, hr=hole/2, top=h+R;
@@ -1194,6 +1214,22 @@ function buildLights(lg,r,s){
         rays(pr);
         lbl=`${LT[Lt.type].label} Ø${fmt(ro*2)}/Ø${fmt(ri*2)} · ${Math.atan2(hm,rm)*180/Math.PI|0}°`; lp=V(ro,h+t,0); break;
       }
+      case 'flatdome': {
+        const a=+Lt.a||0, t=+Lt.t||0, h=+Lt.h||0;
+        if(!(a>0&&t>0)) return;
+        const B=a+10, yc=h+t/2;
+        // 하우징 프레임 (반투명) + 테두리 선
+        const mBox=new THREE.MeshStandardMaterial({color:0x3a414b,metalness:.5,roughness:.4,transparent:true,opacity:.25,depthWrite:false});
+        add(new THREE.Mesh(new THREE.BoxGeometry(B,t,B),mBox),0,yc,0).renderOrder=2;
+        add(new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(B,t,B)),new THREE.LineBasicMaterial({color:0x3a414b})),0,yc,0);
+        // 투과형 확산 발광면 (카메라가 투과해 보므로 반투명)
+        const mD=mE.clone(); mD.transparent=true; mD.opacity=.45; mD.depthWrite=false;
+        const df=add(new THREE.Mesh(new THREE.PlaneGeometry(a,a),mD),0,h+.4,0); df.rotation.x=Math.PI/2; df.renderOrder=2;
+        // 확산광: 발광면 여러 점에서 물체면으로
+        const pr=[]; [-a/3,0,a/3].forEach(x=>[-a/3,0,a/3].forEach(z=>pr.push([V(x,h,z),V(x*.6,0,z*.6)])));
+        rays(pr);
+        lbl=`플랫 돔 □${fmt(a)}`; lp=V(B/2,h+t,0); break;
+      }
       case 'dome': {
         const R=(+Lt.od||0)/2, hr=(+Lt.hole||0)/2, h=+Lt.h||0;
         if(!(R>0&&hr>0&&hr<R)) return;
@@ -1468,7 +1504,8 @@ const VERSION_HISTORY=[
     '조명 배치 추가 — 링·저각 링·돔·동축·백라이트·바 6종, 파장 선택, 3D 표시',
     '조명 배치 검토 — 렌즈 시야 가림, 렌즈·물체 간섭, FOV 커버 판정',
     '입사각 산출 및 평평한 경면 기준 명시야/암시야 표시',
-    '프로젝트 저장/불러오기·CSV 내보내기에 조명 반영']},
+    '프로젝트 저장/불러오기·CSV 내보내기에 조명 반영',
+    ['플랫 돔 조명 추가 (투과형 평판 확산광)','12.09']]},
   {ver:'v1.4', date:'2026.10.26', items:[
     '검사 대상체 패널 추가 — 가로·세로·높이·위치·회전 입력, 3D 표시 및 FOV 포함 여부 검토',
     '일반 렌즈는 물체 윗면 높이의 축소 FOV 기준 판정, 텔레센트릭은 피사계심도 초과 경고',
